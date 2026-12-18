@@ -18,7 +18,7 @@ SEARCH_FAQS_DESCRIPTION = (
     "Do not call this for a specific student's sessions or roadmap. "
     "Arguments: `query` (required non-empty search text, e.g. \"how long is a mentor session\"). "
     "How to read output: results are ordered by relevance and newest `updated_at` first. "
-    "Duplicate questions can appear when policies changed over time—always prefer the newest `updated_at` entry. "
+    "When duplicate questions exist in the database, only the most recently updated entry is returned so superseded policies are omitted. "
     "Internal FAQs are returned only to coaches and hidden from teens and parents. "
     "Errors: `forbidden` (403) if caller is unknown or mismatches role; `invalid_request` (400) if `query` is empty."
 )
@@ -84,39 +84,54 @@ def _score_faq(
     return (q_hits, exact_q_bonus, total_hits * 10 + a_hits)
 
 
-def handle_search_faqs(ctx: ToolContext, args: SearchFaqsArgs) -> dict[str, Any]:
-    """Return FAQ entries matching the query filtered by caller audience."""
-    query_clean = " ".join(args.query.strip().lower().split())
-    if not query_clean:
-        raise ToolError(ErrorCode.INVALID_REQUEST, "query must not be empty")
-
-    all_tokens = _tokenise(query_clean)
-    content_tokens = all_tokens - _STOPWORDS or all_tokens
-
+def _latest_faqs_by_question(ctx: ToolContext) -> list[Faq]:
     stmt = select(Faq)
+    # REQ-2.5 / REQ-7.6: hide coach-only internal FAQs (F020, F021) from teens and parents.
     if not ctx.scope.can_view_internal_faqs:
         stmt = stmt.where(Faq.audience == FaqAudience.ALL)
 
-    scored: list[tuple[tuple[int, int, int], Faq]] = []
+    # REQ-5.5.3: for repeated questions (F002/F017, F003/F018), keep only newest updated_at.
+    latest_by_question: dict[str, Faq] = {}
     for faq in ctx.db.scalars(stmt):
+        q_norm = " ".join(faq.question.strip().lower().split())
+        existing = latest_by_question.get(q_norm)
+        if existing is None or (faq.updated_at, faq.faq_id) > (
+            existing.updated_at,
+            existing.faq_id,
+        ):
+            latest_by_question[q_norm] = faq
+    return list(latest_by_question.values())
+
+
+def _rank_matching_faqs(query_clean: str, candidates: list[Faq]) -> list[Faq]:
+    all_tokens = _tokenise(query_clean)
+    content_tokens = all_tokens - _STOPWORDS or all_tokens
+    scored: list[tuple[tuple[int, int, int], Faq]] = []
+    for faq in candidates:
         score = _score_faq(query_clean, content_tokens, faq)
         if score is not None:
             scored.append((score, faq))
 
     if scored:
         max_q_hits = max(score[0] for score, _ in scored)
-        # If a FAQ matches every content keyword in its question, drop weak partial hits.
+        # Drop partial hits when a FAQ matches every content keyword in its question.
         if max_q_hits == len(content_tokens):
             scored = [(score, faq) for score, faq in scored if score[0] == max_q_hits]
 
     scored.sort(
-        key=lambda item: (
-            item[0],
-            item[1].updated_at,
-            item[1].faq_id,
-        ),
+        key=lambda item: (item[0], item[1].updated_at, item[1].faq_id),
         reverse=True,
     )
+    return [faq for _, faq in scored]
+
+
+def handle_search_faqs(ctx: ToolContext, args: SearchFaqsArgs) -> dict[str, Any]:
+    """Return FAQ entries matching the query filtered by caller audience."""
+    query_clean = " ".join(args.query.strip().lower().split())
+    if not query_clean:
+        raise ToolError(ErrorCode.INVALID_REQUEST, "query must not be empty")
+
+    ranked = _rank_matching_faqs(query_clean, _latest_faqs_by_question(ctx))
     return {
         "results": [
             {
@@ -125,6 +140,6 @@ def handle_search_faqs(ctx: ToolContext, args: SearchFaqsArgs) -> dict[str, Any]
                 "answer": faq.answer,
                 "updated_at": faq.updated_at.isoformat(),
             }
-            for _, faq in scored
+            for faq in ranked
         ]
     }

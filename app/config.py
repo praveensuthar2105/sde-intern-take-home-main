@@ -1,10 +1,10 @@
-"""Project paths, port settings, and authoritative reference clock."""
+"""Project paths, port settings, policy constants, and reference clock."""
 
 from __future__ import annotations
 
 import json
 import os
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -17,6 +17,18 @@ ACTIONS_LOG_PATH: Path = PROJECT_ROOT / "actions_log.jsonl"
 IST: ZoneInfo = ZoneInfo("Asia/Kolkata")
 UTC: ZoneInfo = ZoneInfo("UTC")
 
+# REQ-5.6 / F017: 12h notice measured from original session start; F016/S068: break is inclusive.
+RESCHEDULE_NOTICE_HOURS: int = 12
+MONTHLY_RESCHEDULE_CAP: int = 3
+WINTER_BREAK_START: date = date(2026, 12, 30)
+WINTER_BREAK_END: date = date(2027, 1, 3)
+
+
+def format_ist(dt: datetime) -> str:
+    """Format a naive-UTC or timezone-aware datetime as an IST (+05:30) ISO string."""
+    aware = dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt
+    return aware.astimezone(IST).isoformat(timespec="seconds")
+
 
 def get_port() -> int:
     """Return the HTTP listen port from PORT env var, defaulting to 8000."""
@@ -24,7 +36,7 @@ def get_port() -> int:
 
 
 def get_now(data_dir: Path = DATA_DIR) -> datetime:
-    """Read the authoritative current time from meta.json."""
+    """Read the authoritative current time from meta.json instead of the system clock."""
     meta_path = data_dir / "meta.json"
     payload = json.loads(meta_path.read_text(encoding="utf-8"))
     now_raw = payload.get("now")

@@ -35,7 +35,8 @@ class CallerScope:
     role: Role
     allowed_student_ids: frozenset[str]
     can_view_internal_faqs: bool
-    can_view_internal_fields: bool
+    # Coaches see internal_note, mentor_id, and logged_by; families never do (REQ-7.2).
+    can_view_coach_only_fields: bool
     target_student_id: str | None = None
     target_session_id: str | None = None
 
@@ -85,6 +86,7 @@ def _load_allowed_students(
 def _authorize_student(
     db: OrmSession, allowed: frozenset[str], raw_student_id: str
 ) -> str:
+    # Known callers get 404 for nonexistent IDs before 403 for out-of-scope IDs (no PII leaked).
     student_id = _normalise_required_id(raw_student_id, "student_id")
     student = db.get(Student, student_id)
     if student is None:
@@ -99,6 +101,7 @@ def _authorize_student(
 def _authorize_session(
     db: OrmSession, allowed: frozenset[str], raw_session_id: str
 ) -> tuple[str, str]:
+    # Known callers get 404 for nonexistent IDs before 403 for out-of-scope IDs (no PII leaked).
     session_id = _normalise_required_id(raw_session_id, "session_id")
     session = db.get(Session, session_id)
     if session is None:
@@ -121,6 +124,7 @@ def check_access(
     """Validate caller identity, resolve allowed student scope, and check target IDs."""
     parsed_role = _parse_role(role)
     norm_caller_id = _normalise_required_id(caller_id, "caller_id")
+    # Validate caller (403) before resolving targets (404/403) so unknown callers cannot probe IDs.
     allowed = _load_allowed_students(db, norm_caller_id, parsed_role)
 
     target_student: str | None = None
@@ -142,7 +146,7 @@ def check_access(
         role=parsed_role,
         allowed_student_ids=allowed,
         can_view_internal_faqs=is_coach,
-        can_view_internal_fields=is_coach,
+        can_view_coach_only_fields=is_coach,
         target_student_id=target_student,
         target_session_id=target_session,
     )

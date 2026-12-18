@@ -1,1 +1,1 @@
-"""Alcovia data layer package."""
+"""Alcovia AI assistant tool service package."""

@@ -7,7 +7,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
-from app.config import IST, UTC, get_now
+from app.config import UTC, format_ist, get_now
 from app.db.tables import Session, SessionStatus
 from app.tools.context import ToolContext
 
@@ -37,19 +37,19 @@ class ListSessionsArgs(BaseModel):
     )
 
 
-def _serialise_session(session: Session, *, include_internal: bool) -> dict[str, Any]:
-    start_ist = session.start.replace(tzinfo=UTC).astimezone(IST).isoformat(timespec="seconds")
+def serialise_session(session: Session, *, include_coach_fields: bool) -> dict[str, Any]:
+    """Serialise a session with IST start time, hiding coach-only fields from families."""
     item: dict[str, Any] = {
         "session_id": session.session_id,
         "student_id": session.student_id,
         "type": session.type,
         "mentor_name": session.mentor_name,
-        "start": start_ist,
+        "start": format_ist(session.start),
         "duration_min": session.duration_min,
         "status": session.status.value,
         "summary": session.summary_for_family,
     }
-    if include_internal:
+    if include_coach_fields:
         item["mentor_id"] = session.mentor_id
         item["internal_note"] = session.internal_note
     return item
@@ -57,7 +57,7 @@ def _serialise_session(session: Session, *, include_internal: bool) -> dict[str,
 
 def handle_list_sessions(ctx: ToolContext, args: ListSessionsArgs) -> dict[str, Any]:
     """Return sessions for the authorized student filtered by upcoming/past."""
-    student_id = ctx.scope.target_student_id or args.student_id
+    student_id = ctx.target_student_id
     now_naive_utc = get_now(ctx.data_dir).astimezone(UTC).replace(tzinfo=None)
 
     stmt = (
@@ -74,11 +74,13 @@ def handle_list_sessions(ctx: ToolContext, args: ListSessionsArgs) -> dict[str, 
             if s.start > now_naive_utc and s.status == SessionStatus.SCHEDULED
         ]
     elif args.status == "past":
+        # REQ-5.3.3: past-dated scheduled sessions (e.g. S006) are classified as past without mutating status.
         sessions = [s for s in sessions if s.start <= now_naive_utc]
 
-    include_internal = ctx.scope.can_view_internal_fields
+    include_coach_fields = ctx.scope.can_view_coach_only_fields
     return {
         "sessions": [
-            _serialise_session(s, include_internal=include_internal) for s in sessions
+            serialise_session(s, include_coach_fields=include_coach_fields)
+            for s in sessions
         ]
     }

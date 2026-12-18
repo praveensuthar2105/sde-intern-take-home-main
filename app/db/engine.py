@@ -29,6 +29,7 @@ def get_session_factory(db_path: Path = DB_PATH) -> sessionmaker[OrmSession]:
     def _begin_transaction(conn: Connection) -> None:
         conn.exec_driver_sql("BEGIN")
 
+    # expire_on_commit=False keeps attributes readable after commit() during response serialisation.
     return sessionmaker(bind=engine, expire_on_commit=False)
 
 

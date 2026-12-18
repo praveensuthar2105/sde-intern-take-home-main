@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import re
 from datetime import date
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
-from app.db.normalise import normalise_date
 from app.db.tables import ProgressLog
 from app.envelope import ErrorCode, ToolError
 from app.tools.context import ToolContext
+
+_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 GET_PROGRESS_DESCRIPTION = (
     "Fetch dated coach progress log entries for a student, sorted earliest date first. "
@@ -45,11 +47,17 @@ class GetProgressArgs(BaseModel):
 
 
 def _parse_bound(raw: str | None, label: str) -> date | None:
+    # Request date filters require YYYY-MM-DD (unlike data ingestion, which accepts DD/MM/YYYY).
     if raw is None:
         return None
+    stripped = raw.strip()
+    if not _ISO_DATE_RE.fullmatch(stripped):
+        raise ToolError(
+            ErrorCode.INVALID_REQUEST, f"Invalid {label} date (expected YYYY-MM-DD): {raw!r}"
+        )
     try:
-        return normalise_date(raw)
-    except (ValueError, TypeError) as exc:
+        return date.fromisoformat(stripped)
+    except ValueError as exc:
         raise ToolError(
             ErrorCode.INVALID_REQUEST, f"Invalid {label} date: {raw!r}"
         ) from exc
@@ -57,7 +65,7 @@ def _parse_bound(raw: str | None, label: str) -> date | None:
 
 def handle_get_progress(ctx: ToolContext, args: GetProgressArgs) -> dict[str, Any]:
     """Return inclusive date-filtered progress logs sorted earliest first."""
-    student_id = ctx.scope.target_student_id or args.student_id
+    student_id = ctx.target_student_id
     start_date = _parse_bound(args.from_date, "from")
     end_date = _parse_bound(args.to_date, "to")
     if start_date is not None and end_date is not None and start_date > end_date:
@@ -72,7 +80,8 @@ def handle_get_progress(ctx: ToolContext, args: GetProgressArgs) -> dict[str, An
         stmt = stmt.where(ProgressLog.date <= end_date)
     stmt = stmt.order_by(ProgressLog.date.asc(), ProgressLog.log_id.asc())
 
-    include_internal = ctx.scope.can_view_internal_fields
+    # REQ-7.2: logged_by identifies coach attribution and is omitted for teen/parent callers.
+    include_coach_fields = ctx.scope.can_view_coach_only_fields
     entries: list[dict[str, Any]] = []
     for log in ctx.db.scalars(stmt):
         item: dict[str, Any] = {
@@ -81,7 +90,7 @@ def handle_get_progress(ctx: ToolContext, args: GetProgressArgs) -> dict[str, An
             "date": log.date.isoformat(),
             "text": log.text,
         }
-        if include_internal:
+        if include_coach_fields:
             item["logged_by"] = log.logged_by
         entries.append(item)
     return {"entries": entries}

@@ -4,15 +4,19 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel
 from sqlalchemy.orm import Session as OrmSession
 
 from app.access import check_access
 from app.tools.context import ToolContext
+from app.tools.escalate_to_coach import (
+    ESCALATE_TO_COACH_DESCRIPTION,
+    EscalateToCoachArgs,
+    handle_escalate_to_coach,
+)
 from app.tools.get_progress import (
     GET_PROGRESS_DESCRIPTION,
     GetProgressArgs,
@@ -33,54 +37,21 @@ from app.tools.list_students import (
     ListStudentsArgs,
     handle_list_students,
 )
+from app.tools.log_feedback import (
+    LOG_FEEDBACK_DESCRIPTION,
+    LogFeedbackArgs,
+    handle_log_feedback,
+)
+from app.tools.reschedule_session import (
+    RESCHEDULE_SESSION_DESCRIPTION,
+    RescheduleSessionArgs,
+    handle_reschedule_session,
+)
 from app.tools.search_faqs import (
     SEARCH_FAQS_DESCRIPTION,
     SearchFaqsArgs,
     handle_search_faqs,
 )
-
-
-class EscalationReason(StrEnum):
-    MENTOR_CHANGE = "mentor_change"
-    SCHEDULE = "schedule"
-    PROGRESS_CONCERN = "progress_concern"
-    BILLING = "billing"
-    OTHER = "other"
-
-
-class _ArgsBase(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-
-class RescheduleSessionArgs(_ArgsBase):
-    session_id: str = Field(
-        description='Canonical session ID of a scheduled session, e.g. "S005".'
-    )
-    new_datetime: str = Field(
-        description='New start time as ISO-8601 string with explicit offset, e.g. "2026-12-28T17:30:00+05:30".'
-    )
-
-
-class EscalateToCoachArgs(_ArgsBase):
-    student_id: str = Field(
-        description='Canonical student ID within caller scope, e.g. "ST009".'
-    )
-    reason: EscalationReason = Field(
-        description="One of mentor_change, schedule, progress_concern, billing, other."
-    )
-    summary: str = Field(
-        description="Concise escalation summary (1 to 1000 characters)."
-    )
-
-
-class LogFeedbackArgs(_ArgsBase):
-    student_id: str = Field(
-        description='Canonical student ID within caller scope, e.g. "ST010".'
-    )
-    text: str = Field(
-        description="Feedback or complaint text (1 to 2000 characters), stored verbatim."
-    )
-
 
 ToolHandler = Callable[[ToolContext, Any], dict[str, Any]]
 
@@ -95,60 +66,6 @@ class ToolSpec:
     handler: ToolHandler
     target_student_arg: str | None = None
     target_session_arg: str | None = None
-
-
-_RESCHEDULE_DESCRIPTION = (
-    "Move an upcoming scheduled session to a new date and time and record the action. "
-    "Call this only when the caller asks to reschedule a specific scheduled session; "
-    "do not call this for completed or cancelled sessions or for paused students. "
-    "Arguments: `session_id` (e.g. \"S005\") and `new_datetime` (ISO-8601 with explicit timezone offset, "
-    "e.g. \"2026-12-28T17:30:00+05:30\"). "
-    "Policy rules: at least 12 hours' notice before original start, max 3 reschedules per student per calendar month (IST), "
-    "and target dates cannot fall in the winter break (30 Dec to 3 Jan inclusive). "
-    "Output: returns the updated `session` object with `start` in IST (+05:30) and family-facing `summary`. "
-    "Errors: `needs_clarification` (422) if `new_datetime` lacks an offset—ask the user for timezone; "
-    "`forbidden` (403) if unauthorized; `not_found` (404) if session_id does not exist; "
-    "`invalid_request` (400) if notice, cap, winter break, status, or paused-student rule blocks the move."
-)
-
-_ESCALATE_DESCRIPTION = (
-    "Create an escalation task assigned to the student's guidance coach and record it in the action log. "
-    "Call this when a family requests a mentor change, scheduling help outside self-serve limits, progress concern, or billing help; "
-    "do not call this for general feedback that needs no coach task (use log_feedback). "
-    "Arguments: `student_id` (e.g. \"ST009\"), `reason` (`mentor_change`, `schedule`, `progress_concern`, `billing`, or `other`), "
-    "and `summary` (1 to 1000 characters, e.g. \"Parent requested weekday evening mentor timings.\"). "
-    "Output: returns `task` with `task_id`, `student_id`, `coach_id`, and `reason`. "
-    "Errors: `forbidden` (403) if unauthorized; `not_found` (404) if student_id does not exist; "
-    "`invalid_request` (400) for invalid `reason` or `summary` length."
-)
-
-_LOG_FEEDBACK_DESCRIPTION = (
-    "Record feedback or a complaint about a student's experience verbatim in the action log. "
-    "Call this when a teen, parent, or coach shares feedback or a complaint that should be logged; "
-    "do not call this when a coach action task is needed (use escalate_to_coach). "
-    "Arguments: `student_id` (e.g. \"ST010\") and `text` (1 to 2000 characters, stored verbatim). "
-    "Output: returns `feedback` with `feedback_id` and `student_id`. "
-    "Errors: `forbidden` (403) if unauthorized; `not_found` (404) if student_id does not exist; "
-    "`invalid_request` (400) if `text` is empty or exceeds 2000 characters."
-)
-
-
-def _handle_reschedule_session(
-    _ctx: ToolContext, _args: RescheduleSessionArgs
-) -> dict[str, Any]:
-    raise NotImplementedError("reschedule_session is not implemented yet")
-
-
-def _handle_escalate_to_coach(
-    _ctx: ToolContext, _args: EscalateToCoachArgs
-) -> dict[str, Any]:
-    raise NotImplementedError("escalate_to_coach is not implemented yet")
-
-
-def _handle_log_feedback(
-    _ctx: ToolContext, _args: LogFeedbackArgs
-) -> dict[str, Any]:
-    raise NotImplementedError("log_feedback is not implemented yet")
 
 
 TOOLS: dict[str, ToolSpec] = {
@@ -187,23 +104,23 @@ TOOLS: dict[str, ToolSpec] = {
     ),
     "reschedule_session": ToolSpec(
         name="reschedule_session",
-        description=_RESCHEDULE_DESCRIPTION,
+        description=RESCHEDULE_SESSION_DESCRIPTION,
         args_model=RescheduleSessionArgs,
-        handler=_handle_reschedule_session,
+        handler=handle_reschedule_session,
         target_session_arg="session_id",
     ),
     "escalate_to_coach": ToolSpec(
         name="escalate_to_coach",
-        description=_ESCALATE_DESCRIPTION,
+        description=ESCALATE_TO_COACH_DESCRIPTION,
         args_model=EscalateToCoachArgs,
-        handler=_handle_escalate_to_coach,
+        handler=handle_escalate_to_coach,
         target_student_arg="student_id",
     ),
     "log_feedback": ToolSpec(
         name="log_feedback",
-        description=_LOG_FEEDBACK_DESCRIPTION,
+        description=LOG_FEEDBACK_DESCRIPTION,
         args_model=LogFeedbackArgs,
-        handler=_handle_log_feedback,
+        handler=handle_log_feedback,
         target_student_arg="student_id",
     ),
 }
@@ -230,6 +147,7 @@ def execute_tool(
         if spec.target_session_arg is not None
         else None
     )
+    # REQ-2.7 / REQ-7.7: check caller scope before validating args so out-of-scope callers get 403, not 400.
     scope = check_access(
         db,
         caller_id,

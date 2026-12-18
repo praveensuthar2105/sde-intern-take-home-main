@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session as OrmSession
 from sqlalchemy.orm import sessionmaker
 
 from app.config import DATA_DIR, REPORT_PATH, UTC, get_now
+from app.db.checks import find_milestone_conflicts
 from app.db.engine import dispose_session_factory, get_session_factory
 from app.db.models import (
     CoachRecord,
@@ -40,8 +41,6 @@ from app.db.tables import (
     Student,
     StudentParent,
 )
-
-_PENDING_CUES: tuple[str, ...] = ("pending", "not submitted", "not done", "incomplete")
 
 
 @dataclass(frozen=True)
@@ -84,6 +83,7 @@ def _deduplicate_sessions(
     duplicates_removed: list[str],
     conflicts: list[Conflict],
 ) -> list[SessionRecord]:
+    # REQ-3.6: deduplicate exact repeats like S057 (keep first) and flag any differing copy.
     seen: dict[str, SessionRecord] = {}
     unique: list[SessionRecord] = []
     for session in sessions:
@@ -163,38 +163,38 @@ def _check_progress_milestone_conflicts(
     progress_logs: list[ProgressLogRecord],
     conflicts: list[Conflict],
 ) -> None:
-    done_by_student: dict[str, list[tuple[str, str]]] = {
-        rm.student_id: [
+    logs_by_student: dict[str, list[tuple[str, str, str]]] = {}
+    for log in progress_logs:
+        logs_by_student.setdefault(log.student_id, []).append(
+            (log.log_id, log.date.isoformat(), log.text)
+        )
+    for rm in roadmaps:
+        done_ms = [
             (ms.milestone_id, ms.title)
             for goal in rm.goals
             for ms in goal.milestones
             if ms.status == MilestoneStatus.DONE
         ]
-        for rm in roadmaps
-    }
-    for log in progress_logs:
-        text_lower = log.text.lower()
-        if not any(cue in text_lower for cue in _PENDING_CUES):
-            continue
-        for milestone_id, title in done_by_student.get(log.student_id, []):
-            if title.lower() in text_lower:
-                conflicts.append(
-                    Conflict(
-                        kind="progress_vs_milestone",
-                        record_id=log.log_id,
-                        detail=f"Log {log.log_id} reports pending work for done milestone {milestone_id} ({title}).",
-                    )
+        found = find_milestone_conflicts(done_ms, logs_by_student.get(rm.student_id, []))
+        for item in found:
+            conflicts.append(
+                Conflict(
+                    kind="progress_vs_milestone",
+                    record_id=item.log_id,
+                    detail=item.detail,
                 )
+            )
 
 
 def _check_anomalies(now_naive_utc: datetime, data: _ValidatedData, report: LoadReport) -> None:
-    # Keep past-scheduled sessions as recorded; report them for visibility.
+    # REQ-5.3.3 / S006: keep past-scheduled sessions as recorded; report them for visibility.
     for session in data.sessions:
         if session.status == SessionStatus.SCHEDULED and session.start < now_naive_utc:
             report.warnings.append(
                 f"Past scheduled session kept as recorded: {session.session_id} ({session.start.isoformat()}Z)"
             )
     roadmap_students = {rm.student_id for rm in data.roadmaps}
+    # ST015 joined recently and has no roadmap in roadmaps.json; warn without synthesizing rows.
     for student in data.students:
         if student.student_id not in roadmap_students:
             report.warnings.append(f"Student has no roadmap: {student.student_id}")
@@ -258,7 +258,7 @@ def _insert_roadmaps(db: OrmSession, roadmaps: list[RoadmapRecord]) -> None:
     db.flush()
 
 
-def _insert_activity(db: OrmSession, data: _ValidatedData) -> None:
+def _insert_sessions(db: OrmSession, sessions: list[SessionRecord]) -> None:
     db.add_all(
         [
             Session(
@@ -273,10 +273,13 @@ def _insert_activity(db: OrmSession, data: _ValidatedData) -> None:
                 internal_note=s.internal_note,
                 summary_for_family=s.summary_for_family,
             )
-            for s in data.sessions
+            for s in sessions
         ]
     )
     db.flush()
+
+
+def _insert_progress_logs(db: OrmSession, progress_logs: list[ProgressLogRecord]) -> None:
     db.add_all(
         [
             ProgressLog(
@@ -286,10 +289,13 @@ def _insert_activity(db: OrmSession, data: _ValidatedData) -> None:
                 text=p.text,
                 logged_by=p.logged_by,
             )
-            for p in data.progress_logs
+            for p in progress_logs
         ]
     )
     db.flush()
+
+
+def _insert_faqs(db: OrmSession, faqs: list[FaqRecord]) -> None:
     db.add_all(
         [
             Faq(
@@ -300,7 +306,7 @@ def _insert_activity(db: OrmSession, data: _ValidatedData) -> None:
                 updated_at=f.updated_at,
                 audience=f.audience,
             )
-            for f in data.faqs
+            for f in faqs
         ]
     )
     db.flush()
@@ -343,7 +349,9 @@ def load_all(
         Base.metadata.create_all(bind=conn)
         _insert_entities(db, data)
         _insert_roadmaps(db, data.roadmaps)
-        _insert_activity(db, data)
+        _insert_sessions(db, data.sessions)
+        _insert_progress_logs(db, data.progress_logs)
+        _insert_faqs(db, data.faqs)
         report.counts = _fetch_counts(db)
     return report
 

@@ -222,3 +222,33 @@ class Faq(Base):
     audience: Mapped[FaqAudience] = mapped_column(
         _enum_col(FaqAudience, "ck_faqs_audience"), nullable=False
     )
+
+
+class Escalation(Base):
+    __tablename__ = "escalations"
+
+    task_id: Mapped[str] = mapped_column(String, primary_key=True)
+    student_id: Mapped[str] = mapped_column(
+        String, ForeignKey("students.student_id"), nullable=False
+    )
+    coach_id: Mapped[str] = mapped_column(
+        String, ForeignKey("coaches.coach_id"), nullable=False
+    )
+    caller_id: Mapped[str] = mapped_column(String, nullable=False)
+    role: Mapped[str] = mapped_column(String, nullable=False)
+    reason: Mapped[str] = mapped_column(String, nullable=False)
+    summary: Mapped[str] = mapped_column(String, nullable=False)
+    created_at_ist: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class Feedback(Base):
+    __tablename__ = "feedback"
+
+    feedback_id: Mapped[str] = mapped_column(String, primary_key=True)
+    student_id: Mapped[str] = mapped_column(
+        String, ForeignKey("students.student_id"), nullable=False
+    )
+    caller_id: Mapped[str] = mapped_column(String, nullable=False)
+    role: Mapped[str] = mapped_column(String, nullable=False)
+    text: Mapped[str] = mapped_column(String, nullable=False)
+    created_at_ist: Mapped[str] = mapped_column(String, nullable=False)

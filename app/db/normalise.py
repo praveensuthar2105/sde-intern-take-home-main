@@ -37,7 +37,7 @@ def normalise_name(value: str) -> str:
 
 
 def normalise_date(value: str | date) -> date:
-    """Accept YYYY-MM-DD or day-first DD/MM/YYYY and return a date."""
+    """Accept YYYY-MM-DD or day-first DD/MM/YYYY (used in L006, L023, L042) and return a date."""
     if isinstance(value, date) and not isinstance(value, datetime):
         return value
     if not isinstance(value, str):
@@ -51,7 +51,8 @@ def normalise_date(value: str | date) -> date:
 
 
 def normalise_datetime_utc(value: str | datetime) -> datetime:
-    """Require an offset-aware ISO datetime and return naive UTC datetime."""
+    """Require an offset-aware ISO datetime and return naive UTC for SQLite sorting/comparison."""
+    # SQLite drops tzinfo on DateTime columns; storing naive UTC normalises Z (S007/S008) and +05:30 uniformly.
     if isinstance(value, str):
         parsed = datetime.fromisoformat(value.strip())
     elif isinstance(value, datetime):
@@ -64,7 +65,7 @@ def normalise_datetime_utc(value: str | datetime) -> datetime:
 
 
 def normalise_optional_text(value: str | None) -> str | None:
-    """Convert empty or whitespace-only text to None; keep other text verbatim."""
+    """Convert empty or whitespace-only text to None; keep non-empty text (e.g. S010) verbatim."""
     if value is None or not value.strip():
         return None
     return value

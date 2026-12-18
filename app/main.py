@@ -48,6 +48,7 @@ def _clear_action_log(actions_log_path: Path) -> None:
 
 
 def _register_exception_handlers(app: FastAPI) -> None:
+    # REQ-4.2: validation failures map to 400 invalid_request rather than FastAPI's default 422.
     @app.exception_handler(ToolError)
     async def _handle_tool_error(_request: Request, exc: ToolError) -> JSONResponse:
         return error_response(exc.code, exc.message, status_code=exc.status_code)
@@ -76,16 +77,6 @@ def _register_exception_handlers(app: FastAPI) -> None:
             ErrorCode.INVALID_REQUEST,
             str(exc.detail),
             status_code=exc.status_code,
-        )
-
-    @app.exception_handler(NotImplementedError)
-    async def _handle_not_implemented(
-        _request: Request, exc: NotImplementedError
-    ) -> JSONResponse:
-        return error_response(
-            ErrorCode.INVALID_REQUEST,
-            str(exc) or "Tool not implemented",
-            status_code=500,
         )
 
     @app.exception_handler(Exception)
@@ -118,26 +109,12 @@ def _make_tool_endpoint(
     return _endpoint
 
 
-def create_app(
-    *,
-    db_path: Path = DB_PATH,
-    data_dir: Path = DATA_DIR,
-    actions_log_path: Path = ACTIONS_LOG_PATH,
-) -> FastAPI:
-    """Create the FastAPI app wired to the SQLite session factory and tools."""
-    session_factory = get_session_factory(db_path)
-
-    @asynccontextmanager
-    async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        load_all(session_factory, data_dir)
-        try:
-            yield
-        finally:
-            dispose_session_factory(session_factory)
-
-    app = FastAPI(title="Alcovia Assistant Tools", lifespan=_lifespan)
-    _register_exception_handlers(app)
-
+def _register_routes(
+    app: FastAPI,
+    session_factory: sessionmaker[OrmSession],
+    data_dir: Path,
+    actions_log_path: Path,
+) -> None:
     @app.get("/tools")
     def list_tools() -> JSONResponse:
         tools_payload = [
@@ -171,6 +148,27 @@ def create_app(
             status_code=404,
         )
 
+
+def create_app(
+    *,
+    db_path: Path = DB_PATH,
+    data_dir: Path = DATA_DIR,
+    actions_log_path: Path = ACTIONS_LOG_PATH,
+) -> FastAPI:
+    """Create the FastAPI app wired to the SQLite session factory and tools."""
+    session_factory = get_session_factory(db_path)
+
+    @asynccontextmanager
+    async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        load_all(session_factory, data_dir)
+        try:
+            yield
+        finally:
+            dispose_session_factory(session_factory)
+
+    app = FastAPI(title="Alcovia Assistant Tools", lifespan=_lifespan)
+    _register_exception_handlers(app)
+    _register_routes(app, session_factory, data_dir, actions_log_path)
     return app
 
 

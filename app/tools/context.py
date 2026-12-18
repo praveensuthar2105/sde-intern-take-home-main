@@ -18,3 +18,17 @@ class ToolContext:
     scope: CallerScope
     data_dir: Path
     actions_log_path: Path
+
+    @property
+    def target_student_id(self) -> str:
+        """Return the canonical student_id already resolved by check_access."""
+        if self.scope.target_student_id is None:
+            raise RuntimeError("Target student_id was not resolved by check_access")
+        return self.scope.target_student_id
+
+    @property
+    def target_session_id(self) -> str:
+        """Return the canonical session_id already resolved by check_access."""
+        if self.scope.target_session_id is None:
+            raise RuntimeError("Target session_id was not resolved by check_access")
+        return self.scope.target_session_id

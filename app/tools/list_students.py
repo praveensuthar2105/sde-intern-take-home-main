@@ -50,6 +50,7 @@ def handle_list_students(ctx: ToolContext, args: ListStudentsArgs) -> dict[str, 
     if name_filter is not None:
         students = [s for s in students if name_filter in s.name.lower()]
 
+    # REQ-5.1 / REQ-7.1: explicit public allow-list; phone and email are never returned.
     return {
         "students": [
             {

@@ -2,20 +2,21 @@
 
 from __future__ import annotations
 
+import ast
 import json
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import func, select
 
-from app.config import DATA_DIR, get_port
+from app.config import DATA_DIR, PROJECT_ROOT, get_port
 from app.db.engine import dispose_session_factory, get_session_factory
-from app.db.tables import Student
+from app.db.tables import Escalation, Feedback
 from app.main import create_app
 from app.tools import TOOLS
-
-_UNIMPLEMENTED_TOOLS = ("reschedule_session", "escalate_to_coach", "log_feedback")
 
 
 @pytest.fixture()
@@ -65,55 +66,37 @@ def test_tool_descriptions_meet_quality_bar(client: TestClient) -> None:
         assert "e.g." in desc
 
 
-def test_unimplemented_action_tools_fail_loudly(client: TestClient) -> None:
+def test_all_eight_sample_calls_succeed_with_exact_data(client: TestClient) -> None:
     sample_calls = json.loads(
         (DATA_DIR / "sample_calls.json").read_text(encoding="utf-8")
     )
-    by_tool = {entry["tool"]: entry["request"] for entry in sample_calls}
-    for tool_name in _UNIMPLEMENTED_TOOLS:
-        resp = client.post(f"/tools/{tool_name}", json=by_tool[tool_name])
-        assert resp.status_code == 500
-        body = resp.json()
-        assert body["ok"] is False
-        assert "not implemented" in body["error"]["message"].lower()
+    assert len(sample_calls) == 8
+    for entry in sample_calls:
+        resp = client.post(f"/tools/{entry['tool']}", json=entry["request"])
+        assert resp.status_code == 200
+        assert resp.json() == entry["response"]
 
 
-def test_access_runs_before_argument_validation(client: TestClient) -> None:
-    # Out-of-scope target with invalid enum arg must return 403 forbidden, not 400.
-    out_of_scope_bad_enum = client.post(
-        "/tools/list_sessions",
-        json={
-            "caller_id": "ST005",
-            "role": "teen",
-            "args": {"student_id": "ST006", "status": "bogus_status"},
-        },
-    )
-    assert out_of_scope_bad_enum.status_code == 403
-    assert out_of_scope_bad_enum.json()["error"]["code"] == "forbidden"
-
-    # Out-of-scope session with invalid datetime must return 403 forbidden, not 400/500.
-    out_of_scope_action = client.post(
-        "/tools/reschedule_session",
-        json={
-            "caller_id": "ST005",
-            "role": "teen",
-            "args": {"session_id": "S003", "new_datetime": "not-a-date"},
-        },
-    )
-    assert out_of_scope_action.status_code == 403
-    assert out_of_scope_action.json()["error"]["code"] == "forbidden"
-
-    # Unknown caller with invalid progress date must return 403 forbidden, not 400.
-    unknown_caller = client.post(
-        "/tools/get_progress",
-        json={
-            "caller_id": "ST999",
-            "role": "teen",
-            "args": {"student_id": "ST001", "from": "invalid-date"},
-        },
-    )
-    assert unknown_caller.status_code == 403
-    assert unknown_caller.json()["error"]["code"] == "forbidden"
+@pytest.mark.parametrize(
+    ("tool_name", "payload"),
+    [
+        ("list_students", {"caller_id": "ST999", "role": "teen", "args": {"extra": 1}}),
+        ("get_roadmap", {"caller_id": "ST005", "role": "teen", "args": {"student_id": "ST006", "extra": 1}}),
+        ("list_sessions", {"caller_id": "ST005", "role": "teen", "args": {"student_id": "ST006", "status": "bogus_status"}}),
+        ("get_progress", {"caller_id": "ST005", "role": "teen", "args": {"student_id": "ST006", "from": "invalid-date"}}),
+        ("search_faqs", {"caller_id": "ST999", "role": "teen", "args": {}}),
+        ("reschedule_session", {"caller_id": "ST005", "role": "teen", "args": {"session_id": "S003", "new_datetime": "not-a-date"}}),
+        ("escalate_to_coach", {"caller_id": "ST005", "role": "teen", "args": {"student_id": "ST006", "reason": "bad", "summary": ""}}),
+        ("log_feedback", {"caller_id": "ST005", "role": "teen", "args": {"student_id": "ST006", "text": ""}}),
+    ],
+)
+def test_access_runs_before_argument_validation_for_every_tool(
+    client: TestClient, tool_name: str, payload: dict[str, Any]
+) -> None:
+    resp = client.post(f"/tools/{tool_name}", json=payload)
+    assert resp.status_code == 403
+    assert resp.json()["ok"] is False
+    assert resp.json()["error"]["code"] == "forbidden"
 
 
 def test_validation_errors_return_400_invalid_request_not_422(
@@ -189,13 +172,39 @@ def test_reset_reloads_data_and_clears_action_log(tmp_path: Path) -> None:
     log_path = tmp_path / "actions_log.jsonl"
     app = create_app(db_path=db_path, data_dir=DATA_DIR, actions_log_path=log_path)
     with TestClient(app) as test_client:
-        log_path.write_text('{"tool": "log_feedback"}\n', encoding="utf-8")
+        # Mutate state through real action tools: reschedule S005, escalate, log feedback.
+        resched = test_client.post(
+            "/tools/reschedule_session",
+            json={
+                "caller_id": "P014",
+                "role": "parent",
+                "args": {"session_id": "S005", "new_datetime": "2026-12-28T17:30:00+05:30"},
+            },
+        )
+        assert resched.status_code == 200
+        esc = test_client.post(
+            "/tools/escalate_to_coach",
+            json={
+                "caller_id": "P009",
+                "role": "parent",
+                "args": {"student_id": "ST009", "reason": "schedule", "summary": "Timing clash"},
+            },
+        )
+        assert esc.status_code == 200
+        assert esc.json()["data"]["task"]["task_id"] == "T-0001"
+        fb = test_client.post(
+            "/tools/log_feedback",
+            json={"caller_id": "ST010", "role": "teen", "args": {"student_id": "ST010", "text": "Too fast"}},
+        )
+        assert fb.status_code == 200
+        assert fb.json()["data"]["feedback"]["feedback_id"] == "FB-0001"
+        assert log_path.exists()
+
         factory = get_session_factory(db_path)
         try:
-            with factory() as db, db.begin():
-                student = db.get(Student, "ST001")
-                assert student is not None
-                student.name = "Mutated Name"
+            with factory() as db:
+                assert db.scalar(select(func.count()).select_from(Escalation)) == 1
+                assert db.scalar(select(func.count()).select_from(Feedback)) == 1
         finally:
             dispose_session_factory(factory)
 
@@ -224,8 +233,118 @@ def test_reset_reloads_data_and_clears_action_log(tmp_path: Path) -> None:
         factory = get_session_factory(db_path)
         try:
             with factory() as db:
-                restored = db.get(Student, "ST001")
-                assert restored is not None
-                assert restored.name == "Ishaan Verma"
+                assert db.scalar(select(func.count()).select_from(Escalation)) == 0
+                assert db.scalar(select(func.count()).select_from(Feedback)) == 0
         finally:
             dispose_session_factory(factory)
+
+        # Verify S005 reverted to original start and escalation counter reset to T-0001.
+        sessions = test_client.post(
+            "/tools/list_sessions",
+            json={"caller_id": "P014", "role": "parent", "args": {"student_id": "ST014", "status": "upcoming"}},
+        ).json()["data"]["sessions"]
+        s005 = next(s for s in sessions if s["session_id"] == "S005")
+        assert s005["start"] == "2026-12-29T16:30:00+05:30"
+
+        esc_after = test_client.post(
+            "/tools/escalate_to_coach",
+            json={
+                "caller_id": "P009",
+                "role": "parent",
+                "args": {"student_id": "ST009", "reason": "schedule", "summary": "Timing clash"},
+            },
+        )
+        assert esc_after.json()["data"]["task"]["task_id"] == "T-0001"
+
+
+def test_reset_is_idempotent_with_identical_counts(client: TestClient) -> None:
+    first = client.post("/reset")
+    second = client.post("/reset")
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert first.json() == second.json()
+    assert set(first.json().keys()) == {"ok", "data"}
+
+
+def test_all_http_responses_use_exact_envelope_and_hide_internals(
+    client: TestClient,
+) -> None:
+    success_calls: list[tuple[str, dict[str, Any]]] = [
+        ("list_students", {"caller_id": "ST001", "role": "teen", "args": {}}),
+        ("get_roadmap", {"caller_id": "ST001", "role": "teen", "args": {"student_id": "ST001"}}),
+        ("list_sessions", {"caller_id": "ST001", "role": "teen", "args": {"student_id": "ST001"}}),
+        ("get_progress", {"caller_id": "ST001", "role": "teen", "args": {"student_id": "ST001"}}),
+        ("search_faqs", {"caller_id": "ST001", "role": "teen", "args": {"query": "session"}}),
+    ]
+    for tool, payload in success_calls:
+        resp = client.post(f"/tools/{tool}", json=payload)
+        assert resp.status_code == 200
+        body = resp.json()
+        assert set(body.keys()) == {"ok", "data"}
+        assert body["ok"] is True
+
+    error_calls: list[tuple[str, dict[str, Any], int, str]] = [
+        ("list_students", {"caller_id": "P001", "role": "parent", "args": {"name": ""}}, 400, "invalid_request"),
+        ("get_roadmap", {"caller_id": "ST005", "role": "teen", "args": {"student_id": "ST006"}}, 403, "forbidden"),
+        ("get_roadmap", {"caller_id": "ST005", "role": "teen", "args": {"student_id": "ST999"}}, 404, "not_found"),
+        (
+            "reschedule_session",
+            {"caller_id": "P014", "role": "parent", "args": {"session_id": "S005", "new_datetime": "2026-12-28T17:30:00"}},
+            422,
+            "needs_clarification",
+        ),
+        ("unknown_tool", {"caller_id": "P001", "role": "parent", "args": {}}, 404, "invalid_request"),
+    ]
+    internal_markers = ("traceback", "sqlalchemy", ".py", "select ", "build/", "alcovia.db", str(PROJECT_ROOT).lower())
+    for tool, payload, status_code, error_code in error_calls:
+        resp = client.post(f"/tools/{tool}", json=payload)
+        assert resp.status_code == status_code
+        body = resp.json()
+        assert set(body.keys()) == {"ok", "error"}
+        assert body["ok"] is False
+        assert set(body["error"].keys()) == {"code", "message"}
+        assert body["error"]["code"] == error_code
+        msg = body["error"]["message"]
+        assert isinstance(msg, str) and msg.strip()
+        for marker in internal_markers:
+            assert marker not in msg.lower()
+
+
+def test_read_tools_never_create_or_append_to_action_log(tmp_path: Path) -> None:
+    log_path = tmp_path / "actions_log.jsonl"
+    app = create_app(
+        db_path=tmp_path / "reads_only.db",
+        data_dir=DATA_DIR,
+        actions_log_path=log_path,
+    )
+    with TestClient(app) as test_client:
+        read_calls: list[tuple[str, dict[str, Any]]] = [
+            ("list_students", {"caller_id": "C01", "role": "coach", "args": {}}),
+            ("get_roadmap", {"caller_id": "C01", "role": "coach", "args": {"student_id": "ST002"}}),
+            ("list_sessions", {"caller_id": "C01", "role": "coach", "args": {"student_id": "ST008"}}),
+            ("get_progress", {"caller_id": "C01", "role": "coach", "args": {"student_id": "ST012"}}),
+            ("search_faqs", {"caller_id": "C01", "role": "coach", "args": {"query": "retention"}}),
+        ]
+        for tool, payload in read_calls:
+            assert test_client.post(f"/tools/{tool}", json=payload).status_code == 200
+        assert not log_path.exists()
+
+
+def test_no_system_clock_or_non_deterministic_calls_in_app_and_tests() -> None:
+    forbidden_attrs = {"now", "today", "utcnow", "sleep"}
+    for folder in (PROJECT_ROOT / "app", PROJECT_ROOT / "tests"):
+        for py_file in sorted(folder.rglob("*.py")):
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        assert alias.name != "random", f"random import found in {py_file}"
+                elif isinstance(node, ast.ImportFrom):
+                    assert node.module != "random", f"random import found in {py_file}"
+                elif (
+                    isinstance(node, ast.Attribute)
+                    and node.attr in forbidden_attrs
+                    and isinstance(node.value, ast.Name)
+                    and node.value.id in {"datetime", "date", "time"}
+                ):
+                    pytest.fail(f"Forbidden {node.value.id}.{node.attr} in {py_file}")

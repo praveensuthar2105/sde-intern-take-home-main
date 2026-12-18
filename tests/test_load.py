@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 from datetime import date, datetime
@@ -23,7 +24,7 @@ from app.db.models import (
     SessionRecord,
     StudentRecord,
 )
-from app.db.normalise import normalise_datetime_utc, normalise_name
+from app.db.normalise import normalise_date, normalise_datetime_utc, normalise_name
 from app.db.report import write_report
 from app.db.tables import (
     Coach,
@@ -317,3 +318,33 @@ def test_persisted_rows_revalidate_against_pydantic_models(tmp_path: Path) -> No
                 )
     finally:
         dispose_session_factory(factory)
+
+
+def test_load_does_not_modify_data_files(tmp_path: Path) -> None:
+    before = {
+        path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(DATA_DIR.iterdir())
+        if path.is_file()
+    }
+    factory = get_session_factory(tmp_path / "readonly_check.db")
+    try:
+        load_all(factory, DATA_DIR)
+        load_all(factory, DATA_DIR)
+    finally:
+        dispose_session_factory(factory)
+
+    after = {
+        path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(DATA_DIR.iterdir())
+        if path.is_file()
+    }
+    assert before == after
+
+
+@pytest.mark.parametrize(
+    "bad_date",
+    ["2026-02-30", "2026-13-01", "31/02/2026", "2026/12/21", "not-a-date", ""],
+)
+def test_normalise_date_rejects_invalid_calendar_dates_and_formats(bad_date: str) -> None:
+    with pytest.raises(ValueError):
+        normalise_date(bad_date)

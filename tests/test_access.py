@@ -52,7 +52,7 @@ def test_caller_scope_and_internal_visibility(
     assert isinstance(scope, CallerScope)
     assert scope.allowed_student_ids == expected_students
     assert scope.can_view_internal_faqs is expected_internal
-    assert scope.can_view_internal_fields is expected_internal
+    assert scope.can_view_coach_only_fields is expected_internal
     assert scope.role == Role(role)
 
 
