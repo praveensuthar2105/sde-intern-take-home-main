@@ -348,3 +348,36 @@ def test_no_system_clock_or_non_deterministic_calls_in_app_and_tests() -> None:
                     and node.value.id in {"datetime", "date", "time"}
                 ):
                     pytest.fail(f"Forbidden {node.value.id}.{node.attr} in {py_file}")
+
+
+def test_wrong_content_type_and_server_error_use_envelope_and_json_header(
+    tmp_path: Path,
+) -> None:
+    app = create_app(
+        db_path=tmp_path / "headers.db",
+        data_dir=DATA_DIR,
+        actions_log_path=tmp_path / "actions_log.jsonl",
+    )
+
+    @app.get("/_boom")
+    def _boom() -> None:
+        raise RuntimeError("boom")
+
+    with TestClient(app, raise_server_exceptions=False) as test_client:
+        wrong_ct = test_client.post(
+            "/tools/list_students",
+            content='{"caller_id": "P001", "role": "parent", "args": {}}',
+            headers={"Content-Type": "text/plain"},
+        )
+        assert wrong_ct.status_code == 400
+        assert wrong_ct.headers["content-type"].startswith("application/json")
+        assert set(wrong_ct.json().keys()) == {"ok", "error"}
+        assert wrong_ct.json()["error"]["code"] == "invalid_request"
+
+        server_err = test_client.get("/_boom")
+        assert server_err.status_code == 500
+        assert server_err.headers["content-type"].startswith("application/json")
+        assert server_err.json() == {
+            "ok": False,
+            "error": {"code": "invalid_request", "message": "Internal server error"},
+        }

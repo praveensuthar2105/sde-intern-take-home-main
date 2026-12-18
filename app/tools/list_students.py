@@ -36,7 +36,7 @@ def handle_list_students(ctx: ToolContext, args: ListStudentsArgs) -> dict[str, 
     """Return authorized students, optionally filtered by name substring."""
     name_filter: str | None = None
     if args.name is not None:
-        cleaned = args.name.strip().lower()
+        cleaned = " ".join(args.name.strip().lower().split())
         if not cleaned:
             raise ToolError(ErrorCode.INVALID_REQUEST, "name filter must not be empty")
         name_filter = cleaned

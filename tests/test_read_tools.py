@@ -83,12 +83,13 @@ def test_list_students_scope_filter_and_no_pii(client: TestClient) -> None:
     assert empty_match.status_code == 200
     assert empty_match.json()["data"] == {"students": []}
 
-    # Normalised ST011 name for coach C02.
-    c02_filter = client.post(
-        "/tools/list_students",
-        json={"caller_id": "C02", "role": "coach", "args": {"name": "Aarav Khanna"}},
-    )
-    assert [s["name"] for s in c02_filter.json()["data"]["students"]] == ["Aarav Khanna"]
+    # Normalised ST011 name for coach C02, including internal extra whitespace.
+    for query_name in ("Aarav Khanna", "Aarav   Khanna"):
+        c02_filter = client.post(
+            "/tools/list_students",
+            json={"caller_id": "C02", "role": "coach", "args": {"name": query_name}},
+        )
+        assert [s["name"] for s in c02_filter.json()["data"]["students"]] == ["Aarav Khanna"]
 
     # Blank name filter rejected with 400.
     blank = client.post(
@@ -458,6 +459,10 @@ def test_paused_st013_remains_readable_by_teen_parent_and_coach(
             json={"caller_id": caller_id, "role": role, "args": {"student_id": "ST013"}},
         )
         assert resp.status_code == 200
+        if tool == "get_roadmap":
+            rm = resp.json()["data"]
+            assert rm["student_id"] == "ST013"
+            assert len(rm["goals"]) == 2
 
 
 @pytest.mark.parametrize(
@@ -607,3 +612,38 @@ def test_search_faqs_empty_query_and_no_match_empty_results(client: TestClient) 
         )
         assert no_match.status_code == 200
         assert no_match.json()["data"] == {"results": []}
+
+
+def test_search_faqs_multi_term_requires_all_significant_words(client: TestClient) -> None:
+    # Defect 6.6: "retention discount" must NOT fall back to sibling discount (F015) for families.
+    for caller_id, role in (("ST004", "teen"), ("P001", "parent")):
+        resp = client.post(
+            "/tools/search_faqs",
+            json={"caller_id": caller_id, "role": role, "args": {"query": "retention discount"}},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["data"] == {"results": []}
+
+    coach_resp = client.post(
+        "/tools/search_faqs",
+        json={"caller_id": "C01", "role": "coach", "args": {"query": "retention discount"}},
+    )
+    assert [r["faq_id"] for r in coach_resp.json()["data"]["results"]] == ["F020"]
+
+    sibling_resp = client.post(
+        "/tools/search_faqs",
+        json={"caller_id": "ST004", "role": "teen", "args": {"query": "sibling discount"}},
+    )
+    assert [r["faq_id"] for r in sibling_resp.json()["data"]["results"]] == ["F015"]
+
+    # Confirm 6.1, 6.4, and 6.5 (plus internal extra whitespace) still match expected entries.
+    for query, expected_id in (
+        ("how   long   is a mentor session", "F004"),
+        ("reschedule a session", "F017"),
+        ("refund policy", "F018"),
+    ):
+        resp = client.post(
+            "/tools/search_faqs",
+            json={"caller_id": "ST004", "role": "teen", "args": {"query": query}},
+        )
+        assert [r["faq_id"] for r in resp.json()["data"]["results"]] == [expected_id]

@@ -78,7 +78,9 @@ def _score_faq(
         for tok in content_tokens
         if tok in q_tokens or f"{tok}s" in q_tokens or tok in a_tokens or f"{tok}s" in a_tokens
     )
-    if total_hits == 0:
+    # Require every significant query term to match so partial single-word overlaps
+    # (e.g. "retention discount" -> sibling discount) return empty instead of wrong answers.
+    if total_hits < len(content_tokens):
         return None
     exact_q_bonus = 1 if query_clean in faq.question.lower() else 0
     return (q_hits, exact_q_bonus, total_hits * 10 + a_hits)

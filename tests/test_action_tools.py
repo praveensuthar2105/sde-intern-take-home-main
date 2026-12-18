@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
@@ -733,3 +734,69 @@ def test_action_log_exact_schema_and_meta_now_timestamps(
     assert set(parsed[1]["details"].keys()) == {"task_id", "coach_id", "reason", "summary"}
     assert parsed[2]["tool"] == "log_feedback"
     assert set(parsed[2]["details"].keys()) == {"feedback_id", "text"}
+
+
+def test_reschedule_cap_shared_across_roles_and_month_boundaries(
+    tmp_path: Path,
+) -> None:
+    # Shared cap: parent + coach + teen reschedules for ST014 sum to 3; 4th by coach fails.
+    db_path = tmp_path / "shared_cap.db"
+    log_path = tmp_path / "actions_log.jsonl"
+    app = create_app(db_path=db_path, data_dir=DATA_DIR, actions_log_path=log_path)
+    with TestClient(app) as client:
+        for caller_id, role, dt in (
+            ("P014", "parent", "2026-12-28T17:00:00+05:30"),
+            ("C02", "coach", "2026-12-29T17:00:00+05:30"),
+            ("ST014", "teen", "2027-01-05T17:00:00+05:30"),
+        ):
+            ok = client.post(
+                "/tools/reschedule_session",
+                json={"caller_id": caller_id, "role": role, "args": {"session_id": "S005", "new_datetime": dt}},
+            )
+            assert ok.status_code == 200
+
+        blocked = client.post(
+            "/tools/reschedule_session",
+            json={
+                "caller_id": "C02",
+                "role": "coach",
+                "args": {"session_id": "S005", "new_datetime": "2027-01-06T17:00:00+05:30"},
+            },
+        )
+        assert blocked.status_code == 400
+        assert blocked.json()["error"]["code"] == "invalid_request"
+
+    # Reverse month boundary: in Jan 2027, 3 prior Dec 2026 moves do NOT block a Jan move.
+    jan_data = tmp_path / "jan_data"
+    shutil.copytree(DATA_DIR, jan_data)
+    meta_path = jan_data / "meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["now"] = "2027-01-04T10:00:00+05:30"
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+
+    jan_log = tmp_path / "jan_actions_log.jsonl"
+    jan_app = create_app(db_path=tmp_path / "jan.db", data_dir=jan_data, actions_log_path=jan_log)
+    with TestClient(jan_app) as jan_client:
+        for idx in range(3):
+            append_action_log(
+                jan_log,
+                {
+                    "timestamp": f"2026-12-2{idx + 1}T10:00:00+05:30",
+                    "tool": "reschedule_session",
+                    "caller_id": "P001",
+                    "role": "parent",
+                    "student_id": "ST001",
+                    "details": {"session_id": "S016", "old_start": "2027-01-05T17:30:00+05:30", "new_start": "2027-01-06T17:30:00+05:30"},
+                },
+            )
+        # S016 for ST001 starts on 2027-01-05T17:30+05:30 (>12h after 2027-01-04T10:00).
+        jan_ok = jan_client.post(
+            "/tools/reschedule_session",
+            json={
+                "caller_id": "P001",
+                "role": "parent",
+                "args": {"session_id": "S016", "new_datetime": "2027-01-12T17:00:00+05:30"},
+            },
+        )
+        assert jan_ok.status_code == 200
+        assert jan_ok.json()["data"]["session"]["start"] == "2027-01-12T17:00:00+05:30"

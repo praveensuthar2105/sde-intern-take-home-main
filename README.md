@@ -6,13 +6,15 @@ HTTP tool-layer service exposing eight tools (`POST /tools/<name>`), tool discov
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-dev.txt
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8000
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --workers 1 --port 8000
 ```
 
-Base URL: `http://127.0.0.1:8000` (`PORT` env var overrides `8000`).
+Base URL: `http://127.0.0.1:8000` (pass `--port <port>` to change the port, or run `.\.venv\Scripts\python.exe -m app.main` to honour the `PORT` env var; pass `--app-dir <repo_root>` when launching Uvicorn from another directory such as `app/` or the parent folder). Startup seeds SQLite automatically via FastAPI lifespan.
 
 ## Tests & Static Checks
+
+Install dev dependencies with `.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt`, then run:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -v
@@ -32,13 +34,14 @@ Base URL: `http://127.0.0.1:8000` (`PORT` env var overrides `8000`).
 ## Assumptions & Decisions
 
 - **Winter break:** `2026-12-30` to `2027-01-03` IST **inclusive** (blocks rescheduling *onto* `3 Jan`, allows `2027-01-04` onward, and allows moving `S068` *off* `3 Jan`).
-- **Reschedule rules:** `12h` notice measured from original session start (`S007` refused); monthly cap of `3` counted by action timestamp (IST) in `actions_log.jsonl` (not target session date); `new_datetime` missing a timezone offset returns `422 needs_clarification`, while malformed datetimes (e.g. `"not a date"`) return `400 invalid_request`.
-- **Paused students (`ST013`):** Reads, `escalate_to_coach`, and `log_feedback` allowed; `reschedule_session` refused (`400 invalid_request`).
-- **Action role permissions:** `escalate_to_coach` and `log_feedback` are permitted for any in-scope caller (teens for themselves, linked parents for their linked students, and assigned coaches), while sibling/unrelated callers get `403 forbidden`.
-- **FAQ deduplication (`REQ-5.5.3`):** For repeated questions (`F002`/`F017`, `F003`/`F018`), `search_faqs` returns only the most recently updated entry (`F017`, `F018`) so superseded rules cannot contradict current policy.
-- **Persistence, IDs & concurrency:** `escalate_to_coach` and `log_feedback` persist rows in SQLite (`escalations` and `feedback` tables, which generate sequential `T-XXXX`/`FB-XXXX` IDs and are wiped by `POST /reset`) and also append to `actions_log.jsonl`. The service assumes a single Uvicorn worker (`--workers 1`) and guards action mutations and log writes with a process-level `threading.RLock`.
-- **Dates & access:** Source JSON `DD/MM/YYYY` dates are parsed day-first on load, whereas `get_progress` API query bounds (`from`/`to`) strictly require `YYYY-MM-DD` (rejecting slash dates with `400 invalid_request`). Out-of-scope existing IDs return `403 forbidden` and nonexistent IDs return `404 not_found` (accepting that status distinction reveals existence, while error messages leak no names or batch hints); access checks run before argument validation.
-- **Coach `logged_by`:** Coaches see `logged_by` in `get_progress` (teens and parents do not).
+- **Reschedule rules:** `12h` notice is measured from the original session start (`S007` refused); the monthly cap of `3` per student per IST calendar month is shared across teen, parent, and coach callers and counted by the action timestamp in `actions_log.jsonl` (not target session date); `new_datetime` missing an offset returns `422 needs_clarification`, while malformed datetimes (e.g. `"not a date"`) return `400 invalid_request`.
+- **Paused students (`ST013`):** Reads (`list_students`, `get_roadmap`, `list_sessions`, `get_progress`), `escalate_to_coach`, and `log_feedback` are allowed; `reschedule_session` is refused (`400 invalid_request`).
+- **Teen escalations & parent feedback:** `escalate_to_coach` and `log_feedback` are permitted for any in-scope caller—teens may escalate for themselves despite family-oriented wording, linked parents may log feedback for their child, and assigned coaches may invoke both for assigned students (`403 forbidden` out of scope).
+- **Verbatim feedback logging:** `log_feedback` stores and logs raw text verbatim (including `<script>`/HTML payloads). This JSON service never renders HTML; any UI displaying `actions_log.jsonl` must escape text on output.
+- **Coach fields (`list_sessions`, `reschedule_session`, `get_progress`):** Coach callers receive `mentor_id` and `internal_note` on session responses (including `reschedule_session`) and `logged_by` on `get_progress`; parent and teen callers never receive these fields.
+- **FAQ search & deduplication (`REQ-5.5.3`):** Repeated questions (`F002`/`F017`, `F003`/`F018`) return only the newest `updated_at` entry (`F017`, `F018`). Multi-term queries require every non-stopword term to match (`"retention discount"` returns `[]` to teens/parents rather than guessing sibling discount `F015`).
+- **Persistence, IDs & concurrency:** `escalate_to_coach` and `log_feedback` persist rows in SQLite (`escalations` and `feedback` tables generating sequential `T-XXXX`/`FB-XXXX` IDs cleared by `POST /reset`) and append one JSON line per successful action to `actions_log.jsonl`. The service uses a single worker (`--workers 1`) and a process-level `threading.RLock`.
+- **Request dates vs data ingestion & access:** Legacy `DD/MM/YYYY` dates in source JSON (`L006`, `L023`, `L042`) are parsed day-first on load, whereas `get_progress` API request bounds (`from`/`to`) strictly require ISO `YYYY-MM-DD` (`12/12/2026` returns `400 invalid_request`). Known callers get `403 forbidden` for out-of-scope targets and `404 not_found` for nonexistent targets without leaking names or batch hints; access checks run before argument validation.
 
 ## Documented Deviations from `sample_calls.json`
 
