@@ -16,7 +16,8 @@ from app.tools.context import ToolContext
 
 ESCALATE_TO_COACH_DESCRIPTION = (
     "Create an escalation task assigned to the student's guidance coach and record it in the action log. "
-    "Call this when a family requests a mentor change, scheduling help outside self-serve limits, progress concern, or billing help; "
+    "Call this when a teen, parent, or coach requests a mentor change, scheduling help outside self-serve limits, "
+    "progress concern, or billing help; "
     "do not call this for general feedback that needs no coach task (use log_feedback). "
     "Arguments: `student_id` (e.g. \"ST009\"), `reason` (`mentor_change`, `schedule`, `progress_concern`, `billing`, or `other`), "
     "and `summary` (1 to 1000 characters, e.g. \"Parent requested weekday evening mentor timings.\"). "
